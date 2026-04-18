@@ -1,0 +1,18 @@
+{
+  "name": "serverless-image-pipeline-aws",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Serverless image processing pipeline with AWS Lambda, S3, SQS, and DynamoDB",
+  "scripts": {
+    "deploy:local": "serverless deploy --stage local",
+    "remove:local": "serverless remove --stage local",
+    "deploy:aws": "serverless deploy --stage dev",
+    "remove:aws": "serverless remove --stage dev"
+  },
+  "devDependencies": {
+    "serverless": "^3.39.0",
+    "serverless-iam-roles-per-function": "^3.2.0",
+    "serverless-localstack": "^1.3.1",
+    "serverless-python-requirements": "^6.1.2"
+  }
+}
