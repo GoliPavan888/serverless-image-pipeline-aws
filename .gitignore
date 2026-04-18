@@ -1,0 +1,8 @@
+.serverless/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+node_modules/
+localstack/
+.env
