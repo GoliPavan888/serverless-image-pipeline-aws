@@ -1,0 +1,1 @@
+"""Metadata updater Lambda package."""
