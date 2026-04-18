@@ -1,0 +1,152 @@
+service: serverless-image-pipeline
+frameworkVersion: '3'
+
+plugins:
+  - serverless-python-requirements
+  - serverless-iam-roles-per-function
+  - serverless-localstack
+
+custom:
+  uniqueId: ${env:UNIQUE_ID, 'localdev'}
+  inputBucketName: input-image-bucket-${self:custom.uniqueId}
+  processedBucketName: processed-image-bucket-${self:custom.uniqueId}
+  pythonRequirements:
+    dockerizePip: true
+    slim: true
+    invalidateCaches: true
+  localstack:
+    stages:
+      - local
+    host: http://localhost
+    edgePort: 4566
+    autostart: false
+    lambda:
+      mountCode: false
+
+provider:
+  name: aws
+  stage: ${opt:stage, 'local'}
+  runtime: python3.11
+  region: ${env:AWS_REGION, 'us-east-1'}
+  timeout: 30
+  memorySize: 512
+  logRetentionInDays: 14
+
+package:
+  individually: true
+
+functions:
+  imageProcessor:
+    name: ImageProcessorLambda
+    handler: src/image_processor/app.handler
+    environment:
+      TARGET_WIDTH: ${env:TARGET_WIDTH, '200'}
+      WATERMARK_TEXT: ${env:WATERMARK_TEXT, '(c) MyCompany'}
+      SQS_QUEUE_URL:
+        Ref: ImageProcessedQueue
+      DLQ_QUEUE_URL:
+        Ref: DLQProcessorErrors
+      PROCESSED_BUCKET_NAME: ${self:custom.processedBucketName}
+    iamRoleStatements:
+      - Effect: Allow
+        Action:
+          - s3:GetObject
+        Resource:
+          - arn:aws:s3:::${self:custom.inputBucketName}/*
+      - Effect: Allow
+        Action:
+          - s3:PutObject
+        Resource:
+          - arn:aws:s3:::${self:custom.processedBucketName}/*
+      - Effect: Allow
+        Action:
+          - sqs:SendMessage
+        Resource:
+          - Fn::GetAtt: [ImageProcessedQueue, Arn]
+          - Fn::GetAtt: [DLQProcessorErrors, Arn]
+    events:
+      - s3:
+          bucket: ${self:custom.inputBucketName}
+          event: s3:ObjectCreated:*
+
+  metadataUpdater:
+    name: MetadataUpdaterLambda
+    handler: src/metadata_updater/app.handler
+    environment:
+      DYNAMODB_TABLE_NAME: ImageMetadataTable
+    iamRoleStatements:
+      - Effect: Allow
+        Action:
+          - sqs:ReceiveMessage
+          - sqs:DeleteMessage
+          - sqs:ChangeMessageVisibility
+          - sqs:GetQueueAttributes
+        Resource:
+          - Fn::GetAtt: [ImageProcessedQueue, Arn]
+      - Effect: Allow
+        Action:
+          - dynamodb:PutItem
+          - dynamodb:UpdateItem
+        Resource:
+          - Fn::GetAtt: [ImageMetadataTable, Arn]
+    events:
+      - sqs:
+          arn:
+            Fn::GetAtt:
+              - ImageProcessedQueue
+              - Arn
+          batchSize: 10
+          functionResponseType: ReportBatchItemFailures
+
+resources:
+  Resources:
+    ProcessedImageBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:custom.processedBucketName}
+
+    DLQProcessorErrors:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: DLQProcessorErrors
+
+    DLQProcessedMessages:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: DLQProcessedMessages
+
+    ImageProcessedQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: ImageProcessedQueue
+        VisibilityTimeout: 60
+        RedrivePolicy:
+          deadLetterTargetArn:
+            Fn::GetAtt:
+              - DLQProcessedMessages
+              - Arn
+          maxReceiveCount: 5
+
+    ImageMetadataTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ImageMetadataTable
+        BillingMode: PROVISIONED
+        ProvisionedThroughput:
+          ReadCapacityUnits: 5
+          WriteCapacityUnits: 5
+        AttributeDefinitions:
+          - AttributeName: originalKey
+            AttributeType: S
+        KeySchema:
+          - AttributeName: originalKey
+            KeyType: HASH
+
+  Outputs:
+    InputBucketName:
+      Value: ${self:custom.inputBucketName}
+    ProcessedBucketName:
+      Value: ${self:custom.processedBucketName}
+    ImageProcessedQueueUrl:
+      Value:
+        Ref: ImageProcessedQueue
